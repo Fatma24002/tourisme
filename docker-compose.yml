@@ -1,0 +1,62 @@
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: tourisme-sqlserver
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:-Password123!}"
+      MSSQL_PID: "Developer"
+    volumes:
+      - sqlserver_data:/var/opt/mssql
+      - ./backups:/var/opt/mssql/backup
+    ports:
+      - "1434:1433"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q \"SELECT 1\" || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 90s
+    restart: unless-stopped
+
+  # Creates the 'tourisme' database and runs init.sql once SQL Server is ready
+  sqlserver-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: tourisme-sqlserver-init
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+    environment:
+      MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:-Password123!}"
+    volumes:
+      - ./src/main/resources/sql:/sql:ro
+    command: >
+      bash -c '
+        /opt/mssql-tools18/bin/sqlcmd \
+          -S sqlserver -U sa -P "$$MSSQL_SA_PASSWORD" -C \
+          -Q "IF NOT EXISTS (SELECT name FROM sys.databases WHERE name = N''tourisme'') CREATE DATABASE tourisme" && \
+        /opt/mssql-tools18/bin/sqlcmd \
+          -S sqlserver -U sa -P "$$MSSQL_SA_PASSWORD" -C \
+          -d tourisme -i /sql/init.sql
+      '
+    restart: "no"
+
+  backend:
+    profiles: ["docker-backend"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: tourisme-backend
+    ports:
+      - "8080:8080"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:sqlserver://sqlserver:1433;databaseName=tourisme;encrypt=true;trustServerCertificate=true
+      SPRING_DATASOURCE_USERNAME: sa
+      SPRING_DATASOURCE_PASSWORD: "${MSSQL_SA_PASSWORD:-Password123!}"
+    depends_on:
+      sqlserver-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  sqlserver_data:
